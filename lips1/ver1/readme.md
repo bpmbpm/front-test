@@ -3,7 +3,7 @@
   - https://github.com/bpmbpm/doc/blob/main/IT/programming/frontend/task1c_hello.md
 
 ## run
-- https://bpmbpm.github.io/doc/IT/programming/frontend/task1c-hello.html
+- https://bpmbpm.github.io/lips1/ver1/task1c-hello1.html
 
 ## list
 - https://github.com/bpmbpm/doc/blob/main/IT/programming/visual_programming_js/a1.md
