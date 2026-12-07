@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>LISP UI: дерево + Main</title>
+<script src="https://cdn.jsdelivr.net/npm/@jcubic/lips@beta/dist/lips.min.js" bootstrap></script>
+<style>
+  body { font-family: sans-serif; background: #e8ecf1; }
+  .win { position: absolute; background: #fff; border: 1px solid #9aa5b1;
+         border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+  .win-head { padding: 6px 10px; background: #dde3ea; border-bottom: 1px solid #9aa5b1;
+              border-radius: 8px 8px 0 0; font-size: 13px; font-weight: 600; }
+  .win-body { padding: 10px; }
+  .tree    { min-width: 240px; min-height: 200px; font-size: 13px; }
+  .tree-row { padding: 2px 6px; cursor: pointer; border-radius: 4px; white-space: nowrap; }
+  .tree-row:hover { background: #eef4ff; }
+  .tree-row.sel   { background: #cfe3ff; font-weight: 600; }
+  .btn { padding: 5px 10px; margin: 8px 6px 0 0; cursor: pointer; }
+  .row-label { font-size: 12px; color: #444; margin-top: 8px; }
+  .row-value { font-size: 14px; padding: 5px 8px; background: #f4f6f8;
+               border-radius: 4px; font-family: monospace; min-height: 18px; }
+  .repl-out { height: 90px; overflow: auto; font-family: monospace; font-size: 12px;
+              background: #f4f6f8; border-radius: 4px; padding: 6px; }
+  .repl-in  { width: 100%; box-sizing: border-box; font-family: monospace;
+              font-size: 12px; padding: 5px; margin-top: 6px; }
+</style>
+</head>
+<body>
+
+<!-- Левое окно: дерево -->
+<div class="win" style="left: 20px; top: 20px; width: 300px;">
+  <div class="win-head">Дерево процессов</div>
+  <div class="win-body">
+    <div class="tree" id="treeBox"></div>
+    <button class="btn" data-act="add">+ добавить</button>
+    <button class="btn" data-act="remove">− удалить</button>
+  </div>
+</div>
+
+<!-- Правое окно: Main -->
+<div class="win" style="left: 340px; top: 20px; width: 340px;">
+  <div class="win-head">Main</div>
+  <div class="win-body">
+    <div class="row-label">Выбран элемент:</div>
+    <div class="row-value" id="mainSel">— пока ничего не выбрано —</div>
+    <div class="row-label">Его родитель:</div>
+    <div class="row-value" id="mainParent">—</div>
+  </div>
+</div>
+
+<!-- REPL: окно, через которое «backend» шлёт команды -->
+<div class="win" style="left: 20px; top: 360px; width: 660px;">
+  <div class="win-head">LISP REPL (эмуляция backend)</div>
+  <div class="win-body">
+    <div class="repl-out" id="replOut"></div>
+    <input class="repl-in" id="replIn"
+           placeholder='(proc-create "n7" "Склад" "n6")'>
+  </div>
+</div>
+
+<script>
+// ================= МОСТ: JS-функции, видимые из Scheme =================
+// Единственные «руки», которыми LISP трогает интерфейс.
+const treeBox = document.getElementById('treeBox');
+
+function treeAdd(id, label, parent, depth, selected) {
+  const row = document.createElement('div');
+  row.className = 'tree-row' + (selected === '1' ? ' sel' : '');
+  row.style.paddingLeft = (depth * 16 + 4) + 'px';   // отступ = уровень вложенности
+  row.textContent = label;
+  // клик по строке отправляет команду ОБРАТНО в Scheme
+  row.onclick = () => interp.exec(`(proc-select "${id}")`);
+  treeBox.appendChild(row);
+}
+
+function mainSet(label, parent) {
+  document.getElementById('mainSel').textContent    = label  || '— пока ничего не выбрано —';
+  document.getElementById('mainParent').textContent = parent || '—';
+}
+
+function replPrint(text) {
+  const out = document.getElementById('replOut');
+  out.textContent += text + '\n';
+  out.scrollTop = out.scrollHeight;
+}
+
+const interp = new lips.Interpreter('app', {
+  'js-tree-clear': () => { treeBox.innerHTML = ''; },
+  'js-tree-add':   treeAdd,
+  'js-main-set':   mainSet,
+  'js-prompt':     msg => prompt(msg),      // вернёт null при отмене — Scheme проверит
+  'js-alert':      msg => alert(msg),
+});
+
+// ================= LISP-ПРОГРАММА: данные, логика, рендер =================
+const APP = `
+;; ---------- ДАННЫЕ ----------
+;; Модель — список записей. Каждая запись: (id label родитель).
+;; #f означает «родителя нет» (корень).
+(define model
+  (list
+    (list "n1" "Бизнес-процессы"   #f)
+    (list "n2" "Продажи"           "n1")
+    (list "n3" "Оформление заказа" "n2")
+    (list "n4" "Проверка заказа"   "n3")
+    (list "n5" "Отгрузка"          "n2")
+    (list "n6" "Снабжение"         "n1")))
+
+(define selection #f)          ; id выделенного узла или #f
+
+;; ---------- ДОСТУП К ЗАПИСЯМ ----------
+;; (car x) — первый элемент списка, (cdr x) — хвост списка.
+;; Запись ("n3" "Оформление заказа" "n2"):
+;;   (car  r) -> "n3"                (id)
+;;   (cadr r) -> "Оформление заказа" (имя)   == (car (cdr r))
+;;   (caddr r) -> "n2"               (родитель) == (car (cdr (cdr r)))
+
+(define (id-of   r) (car r))
+(define (name-of r) (car (cdr r)))
+(define (par-of  r) (car (cdr (cdr r))))
+
+;; assoc находит запись по первому элементу: (assoc "n3" model) -> запись целиком
+(define (node      id) (assoc id model))
+(define (label-of  id) (name-of (node id)))
+(define (parent-of id) (par-of  (node id)))
+
+;; дети узла: фильтруем записи, у которых родитель == id
+(define (children-of id)
+  (map id-of
+       (filter (lambda (r) (equal? (par-of r) id)) model)))
+
+;; глубина: у корня 0, у ребёнка на 1 больше глубины родителя
+(define (depth-of id)
+  (let ((p (parent-of id)))
+    (if p (+ 1 (depth-of p)) 0)))
+
+;; ---------- ОПЕРАЦИИ ----------
+(define next-id 7)                       ; счётчик свободных id
+(define (gen-id)
+  (set! next-id (+ next-id 1))           ; set! — присваивание существующей переменной
+  (string-append "n" (number->string next-id)))
+
+;; создать: дописать запись в конец model и перерисовать
+(define (proc-create id label parent)
+  (set! model (append model (list (list id label parent))))
+  (tree-render))
+
+;; все потомки узла: сам узел + потомки всех детей (рекурсия)
+(define (descendants id)
+  (cons id (apply append (map descendants (children-of id)))))
+
+;; удалить узел вместе с потомками
+(define (proc-remove id)
+  (let ((doomed (descendants id)))       ; let — локальные переменные
+    (set! model (filter (lambda (r) (not (member (id-of r) doomed))) model))
+    ;; если удалили выделенный — снять выделение
+    (if (and selection (member selection doomed))
+        (set! selection #f))
+    (tree-render)))
+
+(define (proc-select id)
+  (set! selection id)
+  (tree-render))
+
+;; кнопка «+»: новый узел как ребёнок выделенного
+(define (proc-add)
+  (if selection
+      (let ((label (js-prompt "Имя нового элемента:")))
+        (if (string? label)              ; null (отмена) строкой не является
+            (proc-create (gen-id) label selection)))
+      (js-alert "Сначала выберите элемент")))
+
+(define (proc-remove-selected)
+  (if selection
+      (proc-remove selection)
+      (js-alert "Сначала выберите элемент")))
+
+;; ---------- РЕНДЕР ----------
+;; Scheme сам перечисляет узлы модели и зовёт JS для каждого.
+;; Никакого «дерева» в JS нет — JS только рисует то, что ему сказали.
+(define (tree-render)
+  (js-tree-clear)
+  (for-each
+    (lambda (r)
+      (js-tree-add (id-of r) (name-of r) (par-of r)
+                   (depth-of (id-of r))
+                   (if (equal? selection (id-of r)) "1" "0")))
+    model)
+  (if selection
+      (js-main-set (label-of selection)
+                   (if (parent-of selection)
+                       (label-of (parent-of selection))
+                       "(корневой элемент)"))
+      (js-main-set "" "")))
+
+;; стартовая отрисовка
+(tree-render)
+`;
+
+// Кнопки тоже работают через LISP: никакого прямого доступа к модели у JS нет
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'add')    interp.exec('(proc-add)');
+  if (b.dataset.act === 'remove') interp.exec('(proc-remove-selected)');
+});
+
+// Мини-REPL
+document.getElementById('replIn').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  replPrint('> ' + e.target.value);
+  interp.exec(e.target.value)
+    .then(r => { if (r.length) replPrint(r.join(' ')); })
+    .catch(err => replPrint('ОШИБКА: ' + err.toString()));
+  e.target.value = '';
+});
+
+// ================= СТАРТ =================
+async function start() {
+  // страхуемся: стандартная библиотека точно доступна в окружении интерпретатора
+  await interp.exec('(let-env lips.env.__parent__ ' +
+                    '(load "https://cdn.jsdelivr.net/npm/@jcubic/lips@beta/dist/std.xcb"))');
+  await interp.exec(APP);
+  replPrint('Готово. Модель и функции загружены.');
+}
+start().catch(e => replPrint('ОШИБКА СТАРТА: ' + e.toString()));
+</script>
+</body>
+</html>
